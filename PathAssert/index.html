@@ -1,0 +1,534 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <meta name="generator" content="emacs" />
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+
+    <title>PathAssert</title>
+    <link rel="stylesheet" href="../extensions.css" type="text/css" />
+
+    	<script src='../../primer/respec-w3c-common.js' async class='remove'></script>
+	    <script class='remove'>
+	      var respecConfig = {
+	          specStatus: "unofficial",
+	          shortName:  "path-assert",
+            edDraftURI: "http://shexspec.github.io/extensions/PathAssert/",
+	          editors: [
+	                {   name:       "Eric Prud'hommeaux",
+	                    url:        "http://www.w3.org/People/Eric/",
+	                    company:    "W3C/MIT",
+	                    companyURL: "http://www.w3.org/" }
+	          ],
+	          wg:           "HCLS",
+	          wgURI:        "https://www.w3.org/wiki/HCLSIG",
+	          wgPublicList: "public-semweb-lifesci",
+	          wgPatentURI:  "http://www.w3.org/2004/01/pp-impl/38539/status",
+	      };
+	    </script>
+  </head>
+
+  <body>
+    <div id="abstract">
+      <p>
+        The ShEx <code>PathAssert</code> extension,
+        <code>http://shex.io/extensions/PathAssert/</code>, runs path
+        assertions as semantic actions.  An action's code is one expression
+        in a small language modelled on
+        <a href="https://www.w3.org/TR/xpath-31/">XPath</a> and re-aimed at
+        RDF: steps along properties from the node being validated,
+        <code>[filters]</code>, closures as in SPARQL property paths,
+        SPARQL's functions, quantifiers and <code>implies</code>.  The
+        action succeeds when the expression is true.  When it is not, the
+        failure says what each part of the expression evaluated to, the way
+        a unit-test assertion does.
+      </p>
+      <p>
+        An expression reads the data one node at a time, through the same
+        question a validator asks (what are the triples into and out of
+        this node?), so it needs no query engine and runs over any data a
+        validator can read.
+      </p>
+    </div>
+
+    <section>
+      <h2 id="example">Example</h2>
+      <p>
+        Events and the parts they're made of must each end no earlier than
+        they start:
+      </p>
+
+      <div id="events-example" class="example wrapper">
+        <pre class="schema shexc textInput" style="display: block; float:left; ">PREFIX : &lt;http://a.example/&gt;
+PREFIX xsd: &lt;http://www.w3.org/2001/XMLSchema#&gt;
+PREFIX assert: &lt;http://shex.io/extensions/PathAssert/&gt;
+
+<span class="shapeName">:Event</span> {
+  <span class="IRI">:start</span> xsd:date ;
+  <span class="IRI">:end</span> xsd:date ;
+  <span class="IRI">:part</span> @:Event *
+} <span class="code">%assert:{ :end &gt;= :start %}</span></pre>
+          <div class="verticalDivider"><!-- acts as a divider --></div>
+        <pre style="float:left;">PREFIX : &lt;http://a.example/&gt;
+PREFIX xsd: &lt;http://www.w3.org/2001/XMLSchema#&gt;
+
+:conf :start "2026-10-05"^^xsd:date ;
+      :end   "2026-10-07"^^xsd:date ;
+      :part  :keynote .
+:keynote :start "2026-10-05"^^xsd:date ;
+         :end   "2026-10-04"^^xsd:date .
+</pre>
+        <div style="clear:both"></div>
+      </div>
+      <p>
+        <code>:conf</code> doesn't conform to <code>:Event</code>.  Its own
+        dates pass, but <code>:keynote</code>, reached through the recursive
+        <code>:part @:Event</code>, fails the assertion, and so the
+        <code>:part</code> triple has no constraint to satisfy.  The failure
+        reports:
+      </p>
+      <pre class="output">assertion failed: :end &gt;= :start
+  :end = "2026-10-04"^^xsd:date
+  :start = "2026-10-05"^^xsd:date</pre>
+    </section>
+
+    <section>
+      <h2 id="language">The language</h2>
+
+      <section>
+        <h3 id="values">Values</h3>
+        <p>
+          Every expression denotes a <em>set of RDF terms</em>: IRIs, blank
+          nodes and literals, distinct by term, in no order.  There are no
+          other values.  A truth value is the literal <code>true</code> or
+          <code>false</code>, a number is a numeric literal, and "nothing"
+          is the empty set.
+        </p>
+        <p>
+          A set's <em>effective boolean value</em> is true when some item's
+          is.  An item's is SPARQL's
+          (<a href="https://www.w3.org/TR/sparql11-query/#ebv">EBV</a>),
+          extended to every term: an IRI or a blank node is true; a boolean
+          is its value; a number is true unless it is zero or NaN; a string
+          is true unless it is empty; any other literal is true unless its
+          lexical form is empty.  The empty set is therefore false, and
+          <code>:p</code> alone asserts that the node has a
+          <code>:p</code>.
+        </p>
+        <p>
+          Expressions are evaluated with a <em>context item</em> (a single
+          term, written <code>.</code>) and a set of bound variables.
+          <a href="#binding">Where the action is</a> says what they start
+          as.
+        </p>
+      </section>
+
+      <section>
+        <h3 id="expressions">Expressions</h3>
+        <table class="simple">
+          <thead>
+            <tr><th>expression</th><th>denotes</th><th>for example</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>:p</code>, <code>&lt;iri&gt;</code></td><td>a step: the objects of the context item's triples with that predicate</td><td><code>:end &gt;= :start</code></td></tr>
+            <tr><td><code>^:p</code></td><td>an inverse step: the subjects of the triples with that predicate whose object is the context item</td><td><code>empty(^:isbn except $this)</code></td></tr>
+            <tr><td><code>a</code>, <code>^a</code></td><td>steps along <code>rdf:type</code></td><td><code>a = @:Person</code></td></tr>
+            <tr><td><code>@:x</code>, <code>@&lt;iri&gt;</code></td><td>that node.  A bare IRI is a property, so a node is marked with <code>@</code></td><td><code>@:Person/^a</code> is the instances of <code>:Person</code></td></tr>
+            <tr><td><code>.</code></td><td>the context item</td><td><code>lang(.) = "de"</code></td></tr>
+            <tr><td><code>$x</code>, <code>?x</code></td><td>what the variable is bound to</td><td><code>$this</code>, <code>$value</code></td></tr>
+            <tr><td><code>"x"</code>, <code>"x"@en</code>, <code>"x"^^:dt</code>, <code>1</code>, <code>1.5</code>, <code>1e0</code>, <code>true</code></td><td>the literal, as Turtle writes it (single-line strings in either quote)</td><td><code>"2026-10-05"^^xsd:date</code></td></tr>
+            <tr><td><code>e1/e2</code></td><td>the union of <code>e2</code> evaluated with each item of <code>e1</code> as the context item</td><td><code>:organism/rdfs:label</code></td></tr>
+            <tr><td><code>e[c]</code></td><td>the items of <code>e</code> for which <code>c</code> is true, with the item as the context item</td><td><code>:label[lang(.) = "en"]</code></td></tr>
+            <tr><td><code>e*</code>, <code>e+</code>, <code>e?</code></td><td>a closure: what is reached from the context item by zero or more, one or more, or at most one application of <code>e</code>, each from what the one before reached</td><td><code>rdfs:subClassOf* = @:Bacteria</code></td></tr>
+            <tr><td><code>=</code> <code>!=</code> <code>&lt;</code> <code>&lt;=</code> <code>&gt;</code> <code>&gt;=</code></td><td>true if some pair of items, one from each side, <a href="#comparison">compares</a> so</td><td><code>:length = strlen(:sequence)</code></td></tr>
+            <tr><td><code>and</code>, <code>or</code>, <code>implies</code>, <code>not(e)</code></td><td>logic on effective boolean values.  The right side is evaluated only if the left doesn't decide.  <code>&amp;&amp;</code>, <code>||</code> and a prefix <code>!</code> are synonyms</td><td><code>:a = 1 implies :b = 2</code></td></tr>
+            <tr><td><code>some $x in e satisfies c</code><br/><code>every $x in e satisfies c</code></td><td>whether <code>c</code> is true with <code>$x</code> bound to some, or to each, item of <code>e</code>.  <code>every</code> is true of the empty set</td><td><code>every $v in :score satisfies $v &gt;= 0</code></td></tr>
+            <tr><td><code>let $x := e return f</code></td><td><code>f</code>, with <code>$x</code> bound to the set <code>e</code></td><td><code>let $n := count(:author) return $n &gt; 0 and $n &lt; 20</code></td></tr>
+            <tr><td><code>if (c) then e1 else e2</code></td><td><code>e1</code> if <code>c</code> is true, otherwise <code>e2</code></td><td></td></tr>
+            <tr><td><code>e1, e2</code>; <code>e1 | e2</code>, <code>e1 union e2</code></td><td>the union.  <code>()</code> is the empty set</td><td><code>:type = (@:A, @:B)</code></td></tr>
+            <tr><td><code>e1 intersect e2</code>, <code>e1 except e2</code></td><td>the items of <code>e1</code> that are, or are not, in <code>e2</code> (the same term)</td><td><code>^:isbn except $this</code></td></tr>
+            <tr><td><code>+</code> <code>-</code> <code>*</code> <code>div</code> <code>mod</code>, unary <code>-</code></td><td><a href="#arithmetic">arithmetic</a> on numeric literals</td><td><code>:price * :qty &lt;= :budget</code></td></tr>
+            <tr><td><code>f(e, …)</code></td><td>a <a href="#functions">function</a></td><td><code>count(:label[lang(.) = "en"]) = 1</code></td></tr>
+            <tr><td><code>fail(e)</code></td><td>nothing: the action fails with <code>e</code> as its message</td><td><code>:a = :b or fail("a and b differ")</code></td></tr>
+          </tbody>
+        </table>
+        <p>
+          A step from a literal reaches nothing.  A step, a closure or
+          <code>.</code> where there is no context item, and a variable
+          that isn't bound, are <a href="#parse">invocation errors</a>.
+        </p>
+        <p>
+          A closure follows cycles in the data without looping: each node
+          is stepped from once.  <code>e+</code> includes the context item
+          only if a cycle leads back to it.
+        </p>
+      </section>
+
+      <section>
+        <h3 id="grammar">Grammar</h3>
+        <pre class="grammar">Expr           ::= ExprSingle (',' ExprSingle)*
+ExprSingle     ::= 'let' Var ':=' ExprSingle 'return' ExprSingle
+                 | 'if' '(' Expr ')' 'then' ExprSingle 'else' ExprSingle
+                 | ('some' | 'every') Var 'in' ExprSingle 'satisfies' ExprSingle
+                 | Or ('implies' ExprSingle)?
+Or             ::= And (('or' | '||') And)*
+And            ::= Comparison (('and' | '&amp;&amp;') Comparison)*
+Comparison     ::= Additive (('=' | '!=' | '&lt;' | '&lt;=' | '&gt;' | '&gt;=') Additive)?
+Additive       ::= Multiplicative (('+' | '-') Multiplicative)*
+Multiplicative ::= Union (('*' | 'div' | 'mod') Union)*
+Union          ::= Intersect (('|' | 'union') Intersect)*
+Intersect      ::= Unary (('intersect' | 'except') Unary)*
+Unary          ::= ('-' | '!') Unary | Path
+Path           ::= Step ('/' Step)*
+Step           ::= Primary Closure? Predicate*
+Closure        ::= '*' | '+' | '?'
+Predicate      ::= '[' Expr ']'
+Primary        ::= '.' | Var | Literal | '@' IRI | '^'? IRI | '^'? 'a'
+                 | '(' Expr? ')' | Name '(' (ExprSingle (',' ExprSingle)*)? ')'
+Var            ::= ('$' | '?') Name</pre>
+        <p>
+          <code>IRI</code> is an <code>IRIREF</code> or a prefixed name and
+          <code>Literal</code> is an RDF literal, a number or
+          <code>true</code>/<code>false</code>, all as in ShExC.
+          <code>#</code> starts a comment that runs to the end of the line.
+        </p>
+        <ul>
+          <li>
+            A <code>Closure</code> is written against what it applies to,
+            with no white space between, and applies only to steps and to
+            paths, filters and unions of them:
+            <code>rdfs:subClassOf*</code>, <code>(:a/:b)+</code>.  With
+            white space before them, <code>*</code> and <code>+</code> are
+            arithmetic: <code>:price * :qty</code>.
+          </li>
+          <li>
+            Comparisons don't chain: <code>1 &lt; :n &lt; 5</code> is a
+            syntax error.  Write <code>1 &lt; :n and :n &lt; 5</code>.
+          </li>
+          <li>
+            Function names are matched without regard to case.
+          </li>
+          <li>
+            A string's escapes are Turtle's, so a backslash in a regular
+            expression is written twice: <code>regex(., "^\\d+$")</code>.
+            ShExC in turn reserves <code>%</code> and <code>\</code> in
+            code blocks, so inside a schema an expression writes them
+            <code>\%</code> and <code>\\</code> (that regular expression
+            becomes <code>"^\\\\d+$"</code>); the ShExC parser unescapes
+            them before the extension sees the code.
+          </li>
+        </ul>
+      </section>
+
+      <section>
+        <h3 id="comparison">Comparison</h3>
+        <p>
+          A comparison is existential, as XPath's general comparisons and
+          SHACL's are: <code>:a = 1</code> means <em>some</em> value of
+          <code>:a</code> is 1, and <code>:a != 1</code> means some value
+          isn't.  "All of them" is a quantifier (<code>every $v in :a
+          satisfies $v = 1</code>) and "none of them" is
+          <code>not(:a = 1)</code>.  A comparison with the empty set is
+          false.
+        </p>
+        <p>
+          Two terms are compared by value:
+        </p>
+        <table class="simple">
+          <thead>
+            <tr><th>both are</th><th>equal when</th><th>ordered</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>IRIs, or blank nodes</td><td>they are the same term</td><td>no</td></tr>
+            <tr><td>numeric literals (<code>xsd:integer</code> and the types derived from it, <code>xsd:decimal</code>, <code>xsd:float</code>, <code>xsd:double</code>)</td><td>they are the same number</td><td>numerically</td></tr>
+            <tr><td><code>xsd:boolean</code> literals</td><td>they are the same truth value</td><td>false before true</td></tr>
+            <tr><td>strings (<code>xsd:string</code>, or language-tagged)</td><td>they have the same characters and the same language tag, ignoring the tag's case</td><td>by code point, if their language tags agree</td></tr>
+            <tr><td><code>xsd:date</code>, <code>xsd:dateTime</code> or <code>xsd:dateTimeStamp</code> literals</td><td>they are the same instant</td><td>chronologically</td></tr>
+            <tr><td>other literals, and literals whose lexical form their datatype doesn't allow</td><td>they are the same term</td><td>no</td></tr>
+          </tbody>
+        </table>
+        <p>
+          Terms of different rows are not equal and have no order.  A pair
+          with no order satisfies none of <code>&lt;</code>,
+          <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code>,
+          which is how a SPARQL <code>FILTER</code> treats the type error.
+        </p>
+        <p>
+          Set membership (<code>intersect</code>, <code>except</code>, the
+          distinctness of a set's items, <code>sameTerm()</code>) is by
+          term, not by value: <code>1</code> and <code>1.0</code> are equal
+          and are two items.
+        </p>
+      </section>
+
+      <section>
+        <h3 id="arithmetic">Arithmetic</h3>
+        <p>
+          An arithmetic operator is applied to every pair of items, one
+          from each side, and the result is the set of the answers.  A pair
+          in which either item is not numeric contributes nothing, and
+          neither does division by zero (except in <code>xsd:double</code>,
+          where it is ±INF or NaN).  The result's type is the wider of the
+          operands', in the order <code>xsd:integer</code>,
+          <code>xsd:decimal</code>, <code>xsd:double</code>;
+          <code>div</code> of two integers is an <code>xsd:decimal</code>.
+        </p>
+      </section>
+
+      <section>
+        <h3 id="functions">Functions</h3>
+        <p>
+          The functions are SPARQL's, under SPARQL's names; where SPARQL
+          took a function from XPath, XPath's name works too.  A function
+          of terms is applied to every combination of items, one from each
+          argument, and the result is the set of the answers; a combination
+          the function isn't defined for (<code>strlen</code> of an IRI,
+          say) contributes nothing.  The functions over sets take their
+          argument whole.
+        </p>
+        <table class="simple">
+          <thead>
+            <tr><th></th><th>functions</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>over sets</td><td><code>count</code>, <code>exists</code>, <code>empty</code>, <code>not</code>, <code>boolean</code>, <code>distinct</code> (<code>distinct-values</code>), <code>sum</code>, <code>avg</code>, <code>min</code>, <code>max</code></td></tr>
+            <tr><td>terms</td><td><code>str</code> (<code>string</code>), <code>lang</code>, <code>langMatches</code>, <code>datatype</code>, <code>iri</code> (<code>uri</code>), <code>isIRI</code> (<code>isURI</code>), <code>isBlank</code>, <code>isLiteral</code>, <code>isNumeric</code>, <code>sameTerm</code>, <code>strdt</code>, <code>strlang</code></td></tr>
+            <tr><td>strings</td><td><code>strlen</code> (<code>string-length</code>), <code>substr</code> (<code>substring</code>), <code>ucase</code> (<code>upper-case</code>), <code>lcase</code> (<code>lower-case</code>), <code>strstarts</code> (<code>starts-with</code>), <code>strends</code> (<code>ends-with</code>), <code>contains</code>, <code>strbefore</code> (<code>substring-before</code>), <code>strafter</code> (<code>substring-after</code>), <code>concat</code>, <code>replace</code>, <code>regex</code> (<code>matches</code>)</td></tr>
+            <tr><td>numbers</td><td><code>abs</code>, <code>round</code>, <code>ceil</code> (<code>ceiling</code>), <code>floor</code></td></tr>
+            <tr><td>dates and times</td><td><code>now</code>, <code>year</code>, <code>month</code>, <code>day</code>, <code>hours</code>, <code>minutes</code>, <code>seconds</code></td></tr>
+            <tr><td>the verdict</td><td><code>fail</code> (<code>error</code>)</td></tr>
+          </tbody>
+        </table>
+        <ul>
+          <li><code>count(e)</code> is the number of items; <code>exists(e)</code> and <code>empty(e)</code> say whether there are any.</li>
+          <li><code>not(e)</code> and <code>boolean(e)</code> are the negation of the effective boolean value, and the value itself.</li>
+          <li><code>sum(e)</code> adds the numeric items and is <code>0</code> when there are none.  <code>avg(e)</code> is empty when there are none.</li>
+          <li><code>min(e)</code> and <code>max(e)</code> are the least and the greatest of the items that have an order with each other.</li>
+          <li><code>fail(e)</code> ends the evaluation: the action fails, and the string values of <code>e</code> are its message.  It is reached only if the logic around it reaches it, so <code>c or fail("…")</code> gives a failing <code>c</code> a message of the schema author's own.</li>
+          <li>An unknown function, or the wrong number of arguments, is an invocation error.</li>
+        </ul>
+      </section>
+    </section>
+
+    <section>
+      <h2 id="evaluation">Evaluation</h2>
+      <p>
+        ShEx leaves the evaluation of a semantic action to its extension and
+        defines what a failure means
+        (<a href="http://shex.io/shex-semantics/#semantic-actions-semantics"><code>semActsSatisfied</code></a>).
+        For an action named <code>http://shex.io/extensions/PathAssert/</code>,
+        the evaluation is:
+      </p>
+      <ol>
+        <li><a href="#parse">Parse</a> the action's code as an expression.</li>
+        <li><a href="#binding">Bind</a> the context item, <code>$this</code>
+          and <code>$value</code>, according to where the action is.</li>
+        <li><a href="#data">Evaluate</a> the expression over the data being
+          validated.</li>
+        <li><a href="#verdict">Judge</a> the result: success, or a failure
+          that explains itself.</li>
+      </ol>
+
+      <section>
+        <h3 id="parse">Parsing the expression</h3>
+        <p>
+          The code is parsed as an <a href="#grammar"><code>Expr</code></a>.
+          The schema's <code>PREFIX</code> and <code>BASE</code>
+          declarations are in scope; an expression has no declarations of
+          its own.
+        </p>
+        <p>
+          Some things are wrong with the expression rather than with the
+          data: code that doesn't parse, a prefix the schema doesn't
+          declare, an action with no code (and none supplied from outside
+          the schema), an unknown function or the wrong number of
+          arguments, an unbound variable, and a step with no context item
+          to step from.  Each is an <em>invocation error</em>: the
+          validation stops with an error rather than reporting a failure.
+        </p>
+      </section>
+
+      <section>
+        <h3 id="binding">Where the action is</h3>
+        <p>
+          What the context item and the two pre-bound variables are depends
+          on the schema element the action is attached to:
+        </p>
+        <table class="simple">
+          <thead>
+            <tr><th>the action is on</th><th><code>$this</code></th><th><code>.</code> (the context item)</th><th><code>$value</code></th></tr>
+          </thead>
+          <tbody>
+            <tr><td>a Shape or a NodeConstraint</td><td>the node being validated</td><td>the same node</td><td>—</td></tr>
+            <tr><td>a TripleConstraint</td><td>the focus node: the matched triple's subject, or its object for an inverse (<code>^</code>) constraint</td><td>the other end of the matched triple</td><td>the same as <code>.</code></td></tr>
+            <tr><td>an EachOf or OneOf</td><td>the node every triple it matched shares</td><td>the same node</td><td>—</td></tr>
+            <tr><td>the schema's start actions</td><td>—</td><td>—</td><td>—</td></tr>
+          </tbody>
+        </table>
+        <p>
+          On a triple constraint the context item is the value, so the
+          assertion reads as a test of it
+          (<code>:label . %assert:{ lang(.) = "de" %}</code>), with the
+          focus node at hand as <code>$this</code>
+          (<code>$this/:start &lt;= .</code>).  In ShExC an action written
+          after a triple constraint's value expression belongs to the
+          triple constraint.
+        </p>
+        <p>
+          A start action has no context item.  Its paths start at a node it
+          names: <code>every $p in @:Person/^a satisfies not($p/:parent+ =
+          $p)</code> says that no <code>:Person</code> is their own
+          ancestor.
+        </p>
+      </section>
+
+      <section>
+        <h3 id="data">What the expression is evaluated over</h3>
+        <p>
+          A step asks one question of the data: what are the triples out
+          of, or into, this node with this predicate?  That is the question
+          a validator asks to validate the node, so the expression reads
+          the same data the validation does, by the same means, and isn't
+          confined to the neighborhood of the node being validated: a path
+          goes wherever its steps lead.
+        </p>
+        <ul>
+          <li>
+            Nothing else is asked.  An expression can't enumerate the
+            triples with some predicate, or join nodes that no path
+            connects; the
+            <a href="../SHACL-SPARQL/"><code>SHACL-SPARQL</code></a>
+            extension does that, and a schema can carry actions of both
+            kinds.
+          </li>
+          <li>
+            When the data is fetched as the validation goes (behind a
+            SPARQL endpoint, or one Wikibase entity page at a time), a path
+            fetches the nodes it reaches.
+          </li>
+          <li>
+            Apart from <code>now()</code>, the answer depends only on the
+            expression, what was bound and the data, so an implementation
+            may ask each distinct question once per validation.
+          </li>
+        </ul>
+      </section>
+
+      <section>
+        <h3 id="verdict">The verdict</h3>
+        <p>
+          The action succeeds when the expression's effective boolean value
+          is true.  Otherwise it fails with one error:
+        </p>
+        <ul>
+          <li>
+            if <code>fail()</code> was reached, with the message it was
+            given;
+          </li>
+          <li>
+            otherwise, with a message that quotes the expression.  An
+            implementation should report with it the value of each
+            comparison operand and each path the expression examined,
+            leaving out the constants, as the
+            <a href="#example">example</a> does.
+          </li>
+        </ul>
+      </section>
+
+      <section>
+        <h3 id="failure">What a failure does</h3>
+        <p>
+          A failure is a semantic-action failure as ShEx defines one, and
+          it means what that means where the action is:
+        </p>
+        <ul>
+          <li>
+            <strong>on a TripleConstraint</strong>, the triple doesn't
+            satisfy that constraint, and the matcher goes on to other ways
+            of distributing the triples.  The assertion decides which
+            triple goes where:
+            <pre class="schema shexc">:Term {
+  :label . %assert:{ lang(.) = "de" %} ;
+  :label . %assert:{ lang(.) = "en" %}
+}</pre>
+            A node with labels <code>"Hund"@de</code> and
+            <code>"dog"@en</code> conforms: each label goes to the
+            constraint whose assertion accepts it.  In a
+            <code>CLOSED</code> shape, a triple that no constraint accepts
+            fails the shape.
+          </li>
+          <li>
+            <strong>on an EachOf or OneOf</strong>, that way of matching the
+            group fails.
+          </li>
+          <li>
+            <strong>on a Shape or NodeConstraint</strong>, the node doesn't
+            satisfy it.
+          </li>
+          <li>
+            <strong>in the start actions</strong>, validation fails for
+            every node/shape pair of the shape map: the check is about the
+            data as a whole.
+          </li>
+        </ul>
+      </section>
+    </section>
+
+    <section>
+      <h2 id="differences">Differences from XPath and SPARQL</h2>
+      <ul>
+        <li>
+          Values are sets, not XPath's sequences: there is no order, no
+          duplicates and no position, so no <code>e[1]</code>,
+          <code>position()</code> or <code>last()</code>.  A predicate is
+          always a test.
+        </li>
+        <li>
+          The only axes are a property and its inverse.  There are no
+          XPath axes, node tests or wildcards, and no step along "any
+          property".
+        </li>
+        <li>
+          A name is a property and a node is written <code>@name</code>.
+          <code>:a = :b</code> compares two properties' values;
+          <code>:a = @:b</code> compares a property's values with the node
+          <code>:b</code>.
+        </li>
+        <li>
+          Closures are SPARQL's (<code>*</code>, <code>+</code>,
+          <code>?</code>, written after the step), as are <code>^</code>
+          and <code>a</code>.  SPARQL's negated property sets
+          (<code>!:p</code>) are not offered; a prefix <code>!</code> is
+          logical negation.
+        </li>
+        <li>
+          Comparison and effective boolean value are SPARQL's, lifted to
+          sets the way XPath lifts its own.  A type error produces nothing
+          rather than an error.
+        </li>
+        <li>
+          There are no variables for solutions and no patterns to join: an
+          expression navigates from nodes it has.  <code>$x</code> and
+          <code>?x</code> are the same variable, bound by
+          <code>let</code>, <code>some</code> and <code>every</code>, or
+          <a href="#binding">by where the action is</a>.
+        </li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 id="implementations">Implementations</h2>
+      <ul>
+        <li>
+          <a href="https://github.com/shexjs/shex.js/tree/main/packages/extension-path-assert">@shexjs/extension-path-assert</a>
+          — a parser and an evaluator with no query engine.  It reads
+          through the validator's data source (an RDF/JS store, a SPARQL
+          endpoint, a Wikibase), and answers asynchronously when the
+          source does.  Its
+          <a href="https://github.com/shexjs/shex.js/tree/main/packages/extension-path-assert/examples/manifest.yaml">examples</a>
+          load in the
+          <a href="https://shex.js.org/packages/shex-webapp/doc/shex.html?manifestURL=..%2F..%2Fextension-path-assert%2Fexamples%2Fmanifest.yaml">shex.js web app</a>.
+        </li>
+      </ul>
+    </section>
+  </body>
+</html>
